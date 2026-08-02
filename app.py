@@ -83,7 +83,7 @@ def add_macd(df, fast=12, slow=26, signal=9):
     return df
 
 
-def judge_signal(df):
+def judge_signal(df, trend=None, curve=None):
     if len(df) < 30:
         return None
 
@@ -113,11 +113,42 @@ def judge_signal(df):
         score -= 1
         reasons.append("MACD가 시그널선을 하향 돌파")
 
-    if score >= 2:
+    # 6개월 추세를 점수에 반영
+    if trend is not None:
+        change_pct = trend["change_pct"]
+        recent_change_pct = trend["recent_change_pct"]
+
+        if change_pct >= 15:
+            score += 1
+            reasons.append(f"6개월간 {change_pct:.1f}% 상승한 강한 상승 추세")
+        elif change_pct <= -15:
+            score -= 1
+            reasons.append(f"6개월간 {change_pct:.1f}% 하락한 강한 하락 추세")
+
+        if recent_change_pct >= 5:
+            score += 1
+            reasons.append("최근 한 달간 상승 탄력이 붙는 중")
+        elif recent_change_pct <= -5:
+            score -= 1
+            reasons.append("최근 한 달간 하락 압력이 커지는 중")
+
+    if curve is not None and curve["shape_score"] != 0:
+        score += curve["shape_score"]
+        reasons.append(f"그래프 모양: {curve['shape']} — {curve['shape_desc']}")
+
+    if score >= 3:
+        signal = "매수 신호 ▲"
+        simple = "지금은 '적극적으로 사기 좋은 시점'에 가깝습니다 📈"
+        simple_detail = "최근 추세와 단기 지표가 함께 상승 방향을 가리키고 있습니다."
+    elif score >= 1:
         signal = "매수 신호 ▲"
         simple = "지금은 '사기 좋은 시점'에 가깝습니다 📈"
         simple_detail = "최근 주가 흐름이 바닥을 다지고 오르기 시작하는 모습에 가깝습니다."
-    elif score <= -2:
+    elif score <= -3:
+        signal = "매도 신호 ▼"
+        simple = "지금은 '적극적으로 팔기 좋은 시점'에 가깝습니다 📉"
+        simple_detail = "최근 추세와 단기 지표가 함께 하락 방향을 가리키고 있습니다."
+    elif score <= -1:
         signal = "매도 신호 ▼"
         simple = "지금은 '팔기 좋은 시점'에 가깝습니다 📉"
         simple_detail = "최근 주가가 너무 많이 올랐거나, 하락 흐름으로 바뀌는 모습에 가깝습니다."
@@ -135,6 +166,91 @@ def judge_signal(df):
         "simple_detail": simple_detail,
         "reasons": reasons,
     }
+
+
+@st.cache_data(ttl=3600)  # 1시간 동안 같은 종목 데이터는 재사용 (속도 향상)
+def get_dataframe(code):
+    """지표가 계산된 전체 데이터프레임을 반환합니다. (차트 + 신호 판단에 공용 사용)"""
+    end = datetime.today()
+    start = end - timedelta(days=200)
+    df = fdr.DataReader(code, start, end)
+    if df.empty:
+        return None
+    df = add_moving_averages(df)
+    df = add_rsi(df)
+    df = add_macd(df)
+    return df
+
+
+def analyze_trend(df):
+    """최근 6개월 흐름을 쉬운 말로 요약합니다."""
+    recent = df.tail(126)  # 약 6개월치 거래일
+    if len(recent) < 20:
+        return None
+
+    start_price = recent["Close"].iloc[0]
+    end_price = recent["Close"].iloc[-1]
+    change_pct = (end_price - start_price) / start_price * 100
+
+    recent20 = recent.tail(20)
+    recent_change_pct = (recent20["Close"].iloc[-1] - recent20["Close"].iloc[0]) / recent20["Close"].iloc[0] * 100
+
+    if change_pct >= 10:
+        overall = f"6개월 전보다 **{change_pct:.1f}% 상승**한 전체적인 상승 흐름입니다 📈"
+    elif change_pct <= -10:
+        overall = f"6개월 전보다 **{change_pct:.1f}% 하락**한 전체적인 하락 흐름입니다 📉"
+    else:
+        overall = f"6개월간 큰 방향 없이 **{change_pct:+.1f}%** 정도의 횡보 흐름입니다 ➡️"
+
+    if recent_change_pct >= 5:
+        recent_desc = "최근 한 달 사이에는 상승 탄력이 붙는 모습입니다."
+    elif recent_change_pct <= -5:
+        recent_desc = "최근 한 달 사이에는 하락 압력이 커지는 모습입니다."
+    else:
+        recent_desc = "최근 한 달 사이에는 큰 변동 없이 잠잠한 편입니다."
+
+    return {
+        "change_pct": change_pct,
+        "recent_change_pct": recent_change_pct,
+        "overall": overall,
+        "recent_desc": recent_desc,
+    }
+
+
+def detect_curve_pattern(df):
+    """최근 6개월 그래프를 3구간으로 나눠 곡선 모양을 판단합니다."""
+    recent = df.tail(126)
+    n = len(recent)
+    if n < 30:
+        return None
+
+    third = n // 3
+    seg1 = recent["Close"].iloc[:third].mean()
+    seg2 = recent["Close"].iloc[third: 2 * third].mean()
+    seg3 = recent["Close"].iloc[2 * third:].mean()
+
+    if seg1 > seg2 and seg3 > seg2:
+        shape = "V자형"
+        shape_score = 1
+        shape_desc = "중간에 저점을 찍고 다시 올라오는 'V자형' 곡선입니다. 바닥을 다지고 반등하는 모양에 가깝습니다."
+    elif seg1 < seg2 and seg3 < seg2:
+        shape = "역V자형"
+        shape_score = -1
+        shape_desc = "중간에 고점을 찍고 다시 내려오는 '역V자형' 곡선입니다. 상승 후 조정에 들어가는 모양에 가깝습니다."
+    elif seg1 < seg2 < seg3:
+        shape = "우상향"
+        shape_score = 1
+        shape_desc = "구간마다 꾸준히 높아지는 우상향 곡선입니다. 안정적인 상승 흐름입니다."
+    elif seg1 > seg2 > seg3:
+        shape = "우하향"
+        shape_score = -1
+        shape_desc = "구간마다 꾸준히 낮아지는 우하향 곡선입니다. 지속적인 하락 흐름입니다."
+    else:
+        shape = "횡보형"
+        shape_score = 0
+        shape_desc = "뚜렷한 방향 없이 등락을 반복하는 곡선 모양입니다."
+
+    return {"shape": shape, "shape_score": shape_score, "shape_desc": shape_desc}
 
 
 @st.cache_data(ttl=86400)  # 하루 동안 종목 목록 재사용
@@ -171,17 +287,10 @@ def resolve_code(text, listing):
     return None, None
 
 
-@st.cache_data(ttl=3600)  # 1시간 동안 같은 종목 데이터는 재사용 (속도 향상)
-def get_analysis(code):
-    end = datetime.today()
-    start = end - timedelta(days=200)
-    df = fdr.DataReader(code, start, end)
-    if df.empty:
+def get_analysis(df, trend=None, curve=None):
+    if df is None:
         return None
-    df = add_moving_averages(df)
-    df = add_rsi(df)
-    df = add_macd(df)
-    return judge_signal(df)
+    return judge_signal(df, trend, curve)
 
 
 # ----------------------------------------------------------------
@@ -217,7 +326,10 @@ if st.button("신호 확인하기", type="primary"):
             continue
 
         with st.spinner(f"{name or code} 분석 중..."):
-            result = get_analysis(code)
+            df = get_dataframe(code)
+            trend = analyze_trend(df) if df is not None else None
+            curve = detect_curve_pattern(df) if df is not None else None
+            result = get_analysis(df, trend, curve)
 
         if result is None:
             st.warning(f"[{name or code}] 데이터를 가져오지 못했습니다.")
@@ -235,6 +347,10 @@ if st.button("신호 확인하기", type="primary"):
             st.info(f"### {result['simple']}")
 
         st.write(result["simple_detail"])
+        if trend is not None:
+            st.caption(f"{trend['overall']}  /  {trend['recent_desc']}")
+        if curve is not None:
+            st.caption(f"곡선 모양: {curve['shape']}")
 
         # 자세한 기술적 근거는 펼쳐서 볼 수 있게
         with st.expander("왜 이런 신호인가요? (자세히 보기)"):
