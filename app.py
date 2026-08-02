@@ -115,16 +115,24 @@ def judge_signal(df):
 
     if score >= 2:
         signal = "매수 신호 ▲"
+        simple = "지금은 '사기 좋은 시점'에 가깝습니다 📈"
+        simple_detail = "최근 주가 흐름이 바닥을 다지고 오르기 시작하는 모습에 가깝습니다."
     elif score <= -2:
         signal = "매도 신호 ▼"
+        simple = "지금은 '팔기 좋은 시점'에 가깝습니다 📉"
+        simple_detail = "최근 주가가 너무 많이 올랐거나, 하락 흐름으로 바뀌는 모습에 가깝습니다."
     else:
         signal = "관망 (뚜렷한 신호 없음)"
+        simple = "지금은 애매한 구간이라 조금 더 지켜보는 게 좋습니다 👀"
+        simple_detail = "뚜렷하게 오를 신호도, 내릴 신호도 감지되지 않았습니다."
 
     return {
         "date": today.name.strftime("%Y-%m-%d"),
         "close": today["Close"],
         "score": score,
         "signal": signal,
+        "simple": simple,
+        "simple_detail": simple_detail,
         "reasons": reasons,
     }
 
@@ -216,17 +224,25 @@ if st.button("신호 확인하기", type="primary"):
             continue
 
         st.subheader(f"{name}({code})" if name else code)
-        st.write(f"기준일: {result['date']}  |  종가: {result['close']:,.0f}원")
+        st.caption(f"기준일: {result['date']}  |  종가: {result['close']:,.0f}원")
 
+        # 쉬운 설명을 큰 글씨로 먼저 보여줌
         if "매수" in result["signal"]:
-            st.success(f"**{result['signal']}** (점수: {result['score']})")
+            st.success(f"### {result['simple']}")
         elif "매도" in result["signal"]:
-            st.error(f"**{result['signal']}** (점수: {result['score']})")
+            st.error(f"### {result['simple']}")
         else:
-            st.info(f"**{result['signal']}** (점수: {result['score']})")
+            st.info(f"### {result['simple']}")
 
-        if result["reasons"]:
-            for r in result["reasons"]:
-                st.write(f"- {r}")
+        st.write(result["simple_detail"])
+
+        # 자세한 기술적 근거는 펼쳐서 볼 수 있게
+        with st.expander("왜 이런 신호인가요? (자세히 보기)"):
+            st.write(f"**신호:** {result['signal']}  (점수: {result['score']})")
+            if result["reasons"]:
+                for r in result["reasons"]:
+                    st.write(f"- {r}")
+            else:
+                st.write("특별한 기술적 신호가 감지되지 않았습니다.")
 
         st.divider()
